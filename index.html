@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoDEX テストネット APIキー登録 — 署名ページ</title>
+<!-- ethers.js (補助用)。読み込みに失敗しても署名フローは raw provider で動作します。 -->
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
+  .card { max-width: 560px; margin: 0 auto; background: #1c1c1e; border-radius: 12px; padding: 20px; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p, li { font-size: 14px; line-height: 1.6; color: #ccc; }
+  .summary { background: #26262a; border-radius: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.7; word-break: break-all; }
+  .summary b { color: #fff; }
+  button { width: 100%; padding: 14px; font-size: 16px; border: none; border-radius: 10px; margin-top: 14px; background: #f5a623; color: #111; font-weight: 700; }
+  button:disabled { background: #444; color: #888; }
+  button.secondary { background: #333; color: #eee; }
+  .status { margin-top: 14px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; }
+  .ok { color: #7ee787; } .warn { color: #f5a623; } .err { color: #ff7b72; }
+  textarea { width: 100%; box-sizing: border-box; margin-top: 8px; background: #000; color: #7ee787; border: 1px solid #333; border-radius: 8px; padding: 10px; font-size: 11px; }
+  label { display: block; margin-top: 16px; font-size: 13px; color: #aaa; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>SoDEX テストネット<br>APIキー登録の署名</h1>
+  <p>この署名は、マネージャーの SoDEX <b>テストネット</b>口座に、ボット用の APIキー「mei-bot-01」を登録するためだけのものです。</p>
+  <div class="summary">
+    ネットワーク: <b>SoDEX Testnet（chainId 138565）</b><br>
+    口座番号: <b>8234</b><br>
+    登録するキー名: <b>mei-bot-01</b><br>
+    キーの公開アドレス: <b>0xbcbBFd4dA47291D95D15914513038a1BDcA299c4</b><br>
+    権限: <b>取引のみ（permissions 14）— 出金・資金移動はできません</b><br>
+    有効期限: <b>なし（expiresAt 0）</b>
+  </div>
+  <p>署名しても秘密鍵が外に出ることはありません。この署名は上記の登録1件にだけ有効で、他の操作には使えません。</p>
+
+  <button id="connectBtn">1. ウォレットを接続</button>
+  <div id="connectStatus" class="status"></div>
+
+  <button id="signBtn" disabled>2. 署名する</button>
+  <div id="signStatus" class="status"></div>
+
+  <div id="result" style="display:none">
+    <label>署名（wire形式）</label>
+    <textarea id="sigOut" rows="4" readonly></textarea>
+    <label>送信データ一式（これを全部コピーして芽衣に貼ってください）</label>
+    <textarea id="blobOut" rows="12" readonly></textarea>
+    <button id="copyBtn" class="secondary">送信データをコピー</button>
+    <div id="postStatus" class="status"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const MASTER   = "0xe23924E164d80aD4badaC85D077859294faE18B4";
+const BOT_PUB  = "0xbcbBFd4dA47291D95D15914513038a1BDcA299c4";
+const ACCOUNT_ID = 8234;
+const KEY_NAME = "mei-bot-01";
+const PERMISSIONS = 14;
+const EXPIRES_AT = 0;
+const CHAIN_ID = 138565;
+const GATEWAY = "https://testnet-gw.sodex.dev";
+const ZERO = "0x0000000000000000000000000000000000000000";
+
+let account = null;
+const $ = id => document.getElementById(id);
+
+$("connectBtn").addEventListener("click", async () => {
+  const st = $("connectStatus");
+  if (!window.ethereum) {
+    st.innerHTML = '<span class="err">ウォレットが見つかりません。ウォレットアプリ内のブラウザでこのページを開いてください。</span>';
+    return;
+  }
+  try {
+    const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+    account = accounts[0];
+    if (account.toLowerCase() !== MASTER.toLowerCase()) {
+      st.innerHTML = '<span class="err">接続されたアドレスが違います。\n接続中: ' + account + '\n必要: ' + MASTER + '\nウォレット側でアカウントを切り替えてください。</span>';
+      $("signBtn").disabled = true;
+      return;
+    }
+    st.innerHTML = '<span class="ok">接続OK: ' + account + '</span>';
+    $("signBtn").disabled = false;
+  } catch (e) {
+    st.innerHTML = '<span class="err">接続がキャンセルされました: ' + (e.message || e) + '</span>';
+  }
+});
+
+$("signBtn").addEventListener("click", async () => {
+  const st = $("signStatus");
+  st.textContent = "署名を待っています…ウォレットの画面を確認してください。";
+  const nonce = Date.now();
+  const typedData = {
+    types: {
+      EIP712Domain: [
+        { name: "name", type: "string" },
+        { name: "version", type: "string" },
+        { name: "chainId", type: "uint256" },
+        { name: "verifyingContract", type: "address" }
+      ],
+      UserSignedAddPermissionedAPIKeyAction: [
+        { name: "chainID", type: "uint64" },
+        { name: "nonce", type: "uint64" },
+        { name: "accountID", type: "uint64" },
+        { name: "name", type: "string" },
+        { name: "keyType", type: "uint8" },
+        { name: "publicKey", type: "bytes" },
+        { name: "expiresAt", type: "uint64" },
+        { name: "permissions", type: "uint64" }
+      ]
+    },
+    domain: {
+      name: "universal",
+      version: "1",
+      chainId: CHAIN_ID,
+      verifyingContract: ZERO
+    },
+    primaryType: "UserSignedAddPermissionedAPIKeyAction",
+    message: {
+      chainID: CHAIN_ID,
+      nonce: nonce,
+      accountID: ACCOUNT_ID,
+      name: KEY_NAME,
+      keyType: 1,
+      publicKey: BOT_PUB,
+      expiresAt: EXPIRES_AT,
+      permissions: PERMISSIONS
+    }
+  };
+  let signature;
+  try {
+    signature = await window.ethereum.request({
+      method: "eth_signTypedData_v4",
+      params: [account, JSON.stringify(typedData)]
+    });
+  } catch (e) {
+    st.innerHTML = '<span class="err">署名がキャンセルされました: ' + (e.message || e) + '</span>';
+    return;
+  }
+  // ウォレットの署名は v=27/28。SoDEX の wire 形式は v=0/1 + 先頭バイト 0x02。
+  const hex = signature.replace(/^0x/, "");
+  let v = parseInt(hex.slice(128, 130), 16);
+  if (v >= 27) v -= 27;
+  const vv = v.toString(16).padStart(2, "0");
+  const wire = "0x02" + hex.slice(0, 128) + vv;
+
+  const body = {
+    accountID: ACCOUNT_ID,
+    name: KEY_NAME,
+    type: 1,
+    publicKey: BOT_PUB,
+    expiresAt: EXPIRES_AT,
+    permissions: PERMISSIONS
+  };
+  const url = GATEWAY + "/api/v1/user/" + MASTER + "/api-keys";
+  const headers = {
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "X-API-Chain": String(CHAIN_ID),
+    "X-API-Nonce": String(nonce),
+    "X-API-Sign": wire
+  };
+  const blob = JSON.stringify({ url: url, headers: headers, body: body }, null, 2);
+
+  $("sigOut").value = wire;
+  $("blobOut").value = blob;
+  $("result").style.display = "block";
+  st.innerHTML = '<span class="ok">署名できました。このままページから直接送信も試します。</span>';
+
+  const ps = $("postStatus");
+  try {
+    const resp = await fetch(url, { method: "POST", headers: headers, body: JSON.stringify(body) });
+    const text = await resp.text();
+    ps.innerHTML = '<span class="ok">ページから直接送信しました（HTTP ' + resp.status + '）:\n' + text.slice(0, 400) + '\n念のため、下の送信データも芽衣に貼ってください。</span>';
+  } catch (e) {
+    ps.innerHTML = '<span class="warn">ページからの直接送信はできませんでした（ブラウザの制限の可能性）。問題ありません。下の「送信データ一式」をコピーして芽衣に貼ってください。芽衣が送信します。</span>';
+  }
+});
+
+$("copyBtn").addEventListener("click", async () => {
+  const ta = $("blobOut");
+  ta.select();
+  try { await navigator.clipboard.writeText(ta.value); $("copyBtn").textContent = "コピーしました"; }
+  catch (e) { document.execCommand("copy"); $("copyBtn").textContent = "コピーしました"; }
+});
+</script>
+</body>
+</html>
